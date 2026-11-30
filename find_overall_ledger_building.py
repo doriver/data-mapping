@@ -34,7 +34,7 @@ GENERAL_TYPE_TO_JUYONGDO = {
     "업무": {"업무시설"},
     "숙박": {"숙박시설"},
     "교육연구": {"교육연구시설"},
-    "기타": set(),  # 건축물대장에 명확히 대응되는 값이 없어 공집합으로 둔다(이 서브키 단계에서는 항상 매칭 실패로 처리됨).
+    "기타": set(),  # 건축물대장에 명확히 대응되는 값이 없어 공집합으로 둔다(이 서브키 단계에서는 항상 0개가 되어 건너뛰고 다음 서브키로 넘어감).
 }
 
 # "서울특별시 성북구 돈암동 552-3번지" / "...산11-1번지" 형태에서 번지 부분을 떼어내기 위한 패턴.
@@ -185,13 +185,19 @@ def _match_deal(deal: dict, candidates_by_dong: dict):
     hits = candidates[mask]
 
     # 서브 매핑키: 건축년도 -> 건축물주용도 -> 대지면적 순으로, 후보가 2개 이상일 때만 한 단계씩 더 좁힌다.
-    if len(hits) >= 2:
-        hits = hits[hits["_사용승인연도"] == deal["건축년도"]]
-        if len(hits) >= 2:
-            allowed_juyongdo = GENERAL_TYPE_TO_JUYONGDO.get(deal["건축물주용도"], set())
-            hits = hits[hits["주_용도_코드_명"].isin(allowed_juyongdo)]
-            if len(hits) >= 2:
-                hits = hits[hits["대지_면적(㎡)"] == deal["대지면적(㎡)"]]
+    # 어떤 서브 매핑키를 적용한 결과가 0개면 그 키는 건너뛰고, 직전 후보를 유지한 채 다음 키로 넘어간다.
+    allowed_juyongdo = GENERAL_TYPE_TO_JUYONGDO.get(deal["건축물주용도"], set())
+    sub_key_filters = [
+        lambda df: df["_사용승인연도"] == deal["건축년도"],
+        lambda df: df["주_용도_코드_명"].isin(allowed_juyongdo),
+        lambda df: df["대지_면적(㎡)"] == deal["대지면적(㎡)"],
+    ]
+    for sub_key_filter in sub_key_filters:
+        if len(hits) < 2:
+            break
+        narrowed = hits[sub_key_filter(hits)]
+        if not narrowed.empty:
+            hits = narrowed
 
     if len(hits) != 1:
         return None
