@@ -18,11 +18,22 @@ if sys.stdout.encoding.lower() != "utf-8":
 
 RAW_DIR = r"D:\dev\data\processed\traded_house_processed\land"
 BASIS_DIR = r"D:\dev\data\basis\cadastral_map"
-# find_land_nationwide.py 와 동일한 지역 판별 목록.
+# 지역 판별 목록. 지적도 SHP 파일명 접두어(첫 '_' 앞) 기준이다. (예: "충북_2606_지적도(2).shp" -> "충북")
 REGION_NAMES = [
-    "서울", "부산", "대구", "인천", "광주", "대전", "울산", "세종",
-    "경기", "강원", "충청북", "충청남", "전북", "전라남", "경상북", "경상남", "제주",
+    "서울", "부산", "대구", "인천", "대전", "울산", "세종",
+    "경기", "강원", "충북", "충남", "전북", "전남광주통합특별시", "경북", "경남", "제주",
 ]
+# 실거래 xlsx 파일명은 시도 정식명칭으로 시작하므로(예: "충청북도_2019_단독다가구_..._토지매핑.xlsx")
+# 정식명칭 -> SHP 지역명(REGION_NAMES)으로 바꿔 짝짓는다.
+# 지적도는 전남/광주가 "전남광주통합특별시" 1개로 합쳐져 있어, 혹시 남아 있을 수 있는 옛 명칭 파일도 그쪽으로 보낸다.
+XLSX_REGION_TO_SHP_REGION = {
+    "서울특별시": "서울", "부산광역시": "부산", "대구광역시": "대구", "인천광역시": "인천",
+    "대전광역시": "대전", "울산광역시": "울산", "세종특별자치시": "세종", "경기도": "경기",
+    "강원특별자치도": "강원", "강원도": "강원", "충청북도": "충북", "충청남도": "충남",
+    "전북특별자치도": "전북", "전라북도": "전북",
+    "전남광주통합특별시": "전남광주통합특별시", "전라남도": "전남광주통합특별시", "광주광역시": "전남광주통합특별시",
+    "경상북도": "경북", "경상남도": "경남", "제주특별자치도": "제주",
+}
 SHP_ENCODING = "cp949"
 # 지번주소 매핑에 쓰는 지적도 필드. (세종/강원/전남광주통합특별시 SHP 기준으로 확인)
 SHP_DONG_FIELD = "A3"  # 법정동명 (예: "세종특별자치시  반곡동", 공백이 2칸인 경우가 있어 정규화해서 비교)
@@ -40,11 +51,14 @@ DATA_START_ROW = 5  # 0-index. 상단 요약 행 + 빈 줄을 남기고 그 아�
 
 
 def _match_region(filename: str):
-    """파일명이 REGION_NAMES 중 하나로 시작하면 그 지역명을 반환한다."""
-    for region in REGION_NAMES:
-        if filename.startswith(region):
-            return region
-    return None
+    """파일명의 첫 '_' 앞 접두어로 지역명(REGION_NAMES 중 하나)을 반환한다. 모르는 접두어면 None.
+
+    SHP는 접두어가 곧 지역명이고, 실거래 xlsx는 시도 정식명칭이므로 XLSX_REGION_TO_SHP_REGION으로 바꾼다.
+    startswith 비교는 "경기"/"경남"/"경북"처럼 앞글자가 겹치는 이름에서 헷갈릴 수 있어 접두어 전체가 같은지로 비교한다.
+    """
+    prefix = filename.split("_", 1)[0]
+    region = XLSX_REGION_TO_SHP_REGION.get(prefix, prefix)
+    return region if region in REGION_NAMES else None
 
 
 def discover_region_files():
