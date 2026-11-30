@@ -1,7 +1,7 @@
 # 건물 실거래가 데이터(확정번지가 채워진 매핑 결과)에, 토지특성정보 데이터를 대조해
 # 해당 건물이 위치한 토지의 PNU(고유번호)/토지면적/공시지가를 채워 넣는 스크립트.
 # 지역(서울/경기/... 등)별로 건물 실거래가 xlsx와 토지특성정보 csv가 따로 존재하므로,
-# RAW_DIR, BASIS_DIRS(연도별)를 훑어 파일명 접두어(지역명)로 짝을 찾아 지역별로 순회 처리한다.
+# DATASETS(단독다가구/일반건물 입력 폴더), BASIS_DIRS(연도별)를 훑어 파일명 접두어(지역명)로 짝을 찾아 지역별로 순회 처리한다.
 # (실거래-토지특성 짝짓기/연도별 보완 매칭 방식은 find_traded_land.py와 같다.)
 import gc
 import glob
@@ -14,7 +14,13 @@ import pandas as pd
 if sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
 
-RAW_DIR = r"D:\dev\data\processed\traded_house_processed" # \building바로 아래에 있는 .xlsx 파일만 대상
+# (실거래 xlsx 입력 폴더, 결과 출력 폴더) 목록. 각 입력 폴더 바로 아래에 있는 .xlsx 파일만 대상
+# 같은 지역이면 모든 데이터셋(단독다가구/일반건물)의 xlsx를 함께 올려 연도별 csv를 한 번만 읽고 매칭한 뒤,
+# 저장은 이 목록 순서대로(단독다가구 -> 일반건물) 각자의 출력 폴더에 따로 한다. 요약 통계도 출력 폴더마다 따로 만든다.
+DATASETS = [
+    (r"D:\dev\data\processed\traded_house_processed\building", r"D:\dev\data\processed\traded_house_processed\land"),
+    (r"D:\dev\data\processed\traded_general_building_processed\building", r"D:\dev\data\processed\traded_general_building_processed\land"),
+]
 # (연도, 경로) 목록. 리스트 순서가 곧 매칭 우선순위다. 각 경로 바로 아래에 있는 .csv 파일만 대상
 # 1차로 첫 연도(26) 토지특성정보로 전체 실거래를 매칭하고, 이후 연도(25 -> 24 -> 23)는 앞 연도까지 매칭 안 된 행만 재매칭한다.
 # 지역마다 한 번에 1개 연도 csv만 메모리에 올리고, 그 연도 매칭이 끝나면 해제한 뒤 다음 연도로 넘어간다.
@@ -27,12 +33,11 @@ BASIS_DIRS = [
 BASIS_CSV_ENCODING = "cp949"
 BASIS_USECOLS = ["고유번호", "법정동명", "지번", "대장구분명", "토지면적", "공시지가"]
 CSV_CHUNK_SIZE = 200_000
-OUTPUT_DIR = r"D:\dev\data\processed\traded_house_processed\land"
 
 HEADER_ROW = 2  # find_house_buillding.py/find_general_building.py가 저장한 xlsx의 실제 표 헤더 행(0-index)
 OUTPUT_SHEET_NAME = "실거래가"
 DATA_START_ROW = 5  # 토지 실거래쪽이랑 맞춤0-index. 1행에 통계 요약, 2행은 빈 줄
-SUMMARY_FILE_NAME = "건물토지매핑_요약통계.xlsx"  # 파일별 매칭 통계를 모아 OUTPUT_DIR에 저장한다.
+SUMMARY_FILE_NAME = "건물토지매핑_요약통계.xlsx"  # 파일별 매칭 통계를 모아 데이터셋별 출력 폴더에 각각 저장한다.
 SUMMARY_SHEET_NAME = "요약통계"
 
 # 파일명이 이 이름들 중 하나로 시작하면 해당 지역으로 판별한다. (find_traded_land.py와 동일)
@@ -137,22 +142,28 @@ def _dong_with_prev(dong: str, reverse_map: dict) -> list:
     return [dong] if prev_name is None else [dong, prev_name]
 
 
-"""RAW_DIR의 xlsx와 BASIS_DIRS(연도별)의 csv를 파일명 접두어(지역명) 기준으로 짝짓는다.
+"""DATASETS 입력 폴더들의 xlsx와 BASIS_DIRS(연도별)의 csv를 파일명 접두어(지역명) 기준으로 짝짓는다.
 
     같은 지역의 건물 실거래가(확정번지 매핑 결과) xlsx는 여러 개 있을 수 있으므로 개수 제한 없이
     모두 모으고, 해당 지역의 토지특성정보 csv를 연도별로 공통 매칭해 각 xlsx마다 개별 처리·출력한다.
+    데이터셋(단독다가구/일반건물)이 달라도 같은 지역이면 한 묶음으로 모아 csv를 한 번만 읽게 하고,
+    xlsx마다 자기 데이터셋의 출력 폴더를 함께 기억해 둔다. (DATASETS 순서대로 모으므로 저장도 그 순서가 된다)
+    엑셀이 파일을 열어 둘 때 생기는 잠금 파일(~$로 시작)은 읽을 수 없으므로 건너뛴다.
     단, DEAL_REGION_TO_CSV_REGIONS에 있는 지역(전남광주통합특별시)은 연도마다 csv 여러 개를 모두 짝짓는다.
     어떤 연도에 그 지역 csv가 (하나라도) 없으면 그 연도만 건너뛰고, 쓸 수 있는 연도가 하나도 없으면 지역을 건너뛴다.
-    반환: {실거래 지역명: (xlsx 경로 리스트, [(연도, csv 경로 리스트), ...])}  (연도는 BASIS_DIRS 우선순위 순서)
+    반환: {실거래 지역명: ([(xlsx 경로, 출력 폴더), ...], [(연도, csv 경로 리스트), ...])}  (연도는 BASIS_DIRS 우선순위 순서)
 """
 def discover_region_files():
     xlsx_by_region = {}
-    for path in glob.glob(os.path.join(RAW_DIR, "*.xlsx")):
-        region = _match_region(os.path.basename(path))
-        if region is None:
-            print(f"건너뜀: 지역명을 알 수 없는 실거래가 파일 - {path}")
-            continue
-        xlsx_by_region.setdefault(region, []).append(path)
+    for raw_dir, output_dir in DATASETS:
+        for path in sorted(glob.glob(os.path.join(raw_dir, "*.xlsx"))):
+            if os.path.basename(path).startswith("~$"):
+                continue
+            region = _match_region(os.path.basename(path))
+            if region is None:
+                print(f"건너뜀: 지역명을 알 수 없는 실거래가 파일 - {path}")
+                continue
+            xlsx_by_region.setdefault(region, []).append((path, output_dir))
 
     # {연도: {csv 지역명: csv 경로}}
     csv_by_year = {}
@@ -189,7 +200,7 @@ def discover_region_files():
                 continue
             csv_list.append((year, csv_paths))
         if not csv_list:
-            print(f"건너뜀: '{region}' 지역은 어느 연도에도 csv 짝이 없음 (xlsx={xlsx_paths}, 필요 csv 지역={csv_regions})")
+            print(f"건너뜀: '{region}' 지역은 어느 연도에도 csv 짝이 없음 (xlsx={[os.path.basename(p) for p, _ in xlsx_paths]}, 필요 csv 지역={csv_regions})")
             continue
         region_files[region] = (xlsx_paths, csv_list)
     return region_files
@@ -350,8 +361,9 @@ def _year_label(year: str) -> str:
 
 
 """모든 연도 매칭이 끝난 deals의 통계를 계산해 결과 xlsx로 저장한다. 로그에는 어느 지역 처리 중인지 알 수 있도록 [region]을 붙인다.
+결과 xlsx는 그 xlsx가 속한 데이터셋의 출력 폴더(output_dir)에 저장한다.
 요약 통계 파일에 쓰기 위해 (PNU가 채워진(매칭 성공) 건수, 연도별 매칭 건수)를 반환한다."""
-def _write_output(region: str, xlsx_path: str, deals, target_count: int):
+def _write_output(region: str, xlsx_path: str, output_dir: str, deals, target_count: int):
     success_count = deals["PNU"].notna().sum()
     success_rate = success_count / target_count if target_count else 0
     # 연도별 매칭 기여 건수 (BASIS_DIRS 우선순위 순서)
@@ -362,8 +374,8 @@ def _write_output(region: str, xlsx_path: str, deals, target_count: int):
     print(f"[{region}] {os.path.basename(xlsx_path)} 연도별 매칭: " + ", ".join(f"{_year_label(y)} {n}건" for y, n in year_counts.items()))
 
     _xlsx_name, _xlsx_ext = os.path.splitext(os.path.basename(xlsx_path))
-    output_path = os.path.join(OUTPUT_DIR, f"{_xlsx_name}_토지매핑{_xlsx_ext}")
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(output_dir, f"{_xlsx_name}_토지매핑{_xlsx_ext}")
+    os.makedirs(output_dir, exist_ok=True)
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         deals.to_excel(writer, sheet_name=OUTPUT_SHEET_NAME, index=False, startrow=DATA_START_ROW)
         sheet = writer.sheets[OUTPUT_SHEET_NAME]
@@ -384,8 +396,9 @@ def _write_output(region: str, xlsx_path: str, deals, target_count: int):
     토지 매핑 성공률은 PNU 개수 / 확정번지 개수, 전체 매핑 성공률은 PNU 개수 / 전체 개수다.
     성공률 뒤에는 연도별 매칭 건수 컬럼(BASIS_DIRS 우선순위 순서)이 붙는다.
     마지막에 합계 행(개수 합계)과 성공률 평균 행(파일별 성공률의 단순 평균)을 덧붙인다.
+    데이터셋마다 한 번씩 호출되며, 그 데이터셋의 출력 폴더(output_dir)에 저장한다.
 """
-def _write_summary(summary_rows: list):
+def _write_summary(summary_rows: list, output_dir: str):
     year_columns = [f"{_year_label(year)} 건수" for year, _ in BASIS_DIRS]
     summary = pd.DataFrame(
         summary_rows,
@@ -401,8 +414,8 @@ def _write_summary(summary_rows: list):
     summary.loc[len(summary)] = ["합계", total_count, total_beonji, total_pnu, None, None] + total_year_counts
     summary.loc[len(summary)] = ["성공률 평균", None, None, None, mean_land_rate, mean_overall_rate] + [None] * len(year_columns)
 
-    output_path = os.path.join(OUTPUT_DIR, SUMMARY_FILE_NAME)
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(output_dir, SUMMARY_FILE_NAME)
+    os.makedirs(output_dir, exist_ok=True)
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         summary.to_excel(writer, sheet_name=SUMMARY_SHEET_NAME, index=False)
         sheet = writer.sheets[SUMMARY_SHEET_NAME]
@@ -424,15 +437,18 @@ def _write_summary(summary_rows: list):
     1차: 우선순위 첫 연도(26) csv로 확정번지가 있는 전체 행 매칭 -> 메모리 해제
     2차~: 앞 연도까지 매칭 안 된 행만으로 needed_dongs를 다시 만들어 다음 연도(25 -> 24 -> 23) csv를 읽어 재매칭 -> 메모리 해제
     모든 연도 매칭이 끝난 뒤 xlsx를 하나씩 저장하고 즉시 해제한다.
-    파일별 통계(파일명, 전체 개수, 확정번지 개수, PNU 개수, 성공률 2종, 연도별 매칭 건수)는 summary_rows에 추가한다.
+    (xlsx_items는 DATASETS 순서로 모여 있으므로 단독다가구를 먼저 저장·해제한 뒤 일반건물을 저장한다.
+    각 xlsx는 자기 데이터셋의 출력 폴더에 저장된다.)
+    파일별 통계(파일명, 전체 개수, 확정번지 개수, PNU 개수, 성공률 2종, 연도별 매칭 건수)는
+    summary_rows_by_dir[출력 폴더]에 추가한다.
     실거래 법정동이 csv에 없으면 reverse_map(법정동 변경 이력)으로 과거 법정동에 회귀해 조회하므로,
     csv에서 걸러 둘 법정동(needed_dongs)에 과거 법정동명도 함께 넣는다.
 """
-def process_region_group(region: str, xlsx_paths, csv_list: list, summary_rows: list, reverse_map: dict):
+def process_region_group(region: str, xlsx_items, csv_list: list, summary_rows_by_dir: dict, reverse_map: dict):
     # 전남광주통합특별시/전북/강원은 실거래와 토지특성 시도명이 다를 수 있어 시도를 떼고 법정동명을 비교한다.
     strip_sido = region in SIDO_STRIP_REGIONS
     loaded = []
-    for xlsx_path in xlsx_paths:
+    for xlsx_path, output_dir in xlsx_items:
         print(f"[{region}] {os.path.basename(xlsx_path)} 로딩 중...")
         deals, target_count = _load_deals(xlsx_path)
         if deals is None:
@@ -441,7 +457,7 @@ def process_region_group(region: str, xlsx_paths, csv_list: list, summary_rows: 
         # 매칭 결과 컬럼. 연도별 매칭에서 성공한 행만 채워 나가므로 빈 값으로 시작한다.
         for col in ["PNU", "토지면적", "공시지가", "매칭연도"]:
             deals[col] = None
-        loaded.append((xlsx_path, deals, target_count))
+        loaded.append((xlsx_path, output_dir, deals, target_count))
 
     if not loaded:
         return
@@ -451,7 +467,7 @@ def process_region_group(region: str, xlsx_paths, csv_list: list, summary_rows: 
         # 아직 매칭 안 된(확정번지 있음 + PNU 없음) 행의 시군구만 후보로 남기면 되므로, 이 지역 xlsx 전체에서
         # 필요한 동을 먼저 모은다. 뒤 연도일수록 미매칭 행이 줄어 읽어 둘 후보도 줄어든다.
         needed_dongs = set()
-        for _, deals, _ in loaded:
+        for _, _, deals, _ in loaded:
             pending = deals["확정번지"].notna() & deals["PNU"].isna()
             for raw_dong in deals.loc[pending, "시군구"].dropna().unique():
                 # 변경 이력은 시도 포함 전체 이름으로 따라간 뒤, 각 이름을 비교 키로 바꿔 넣는다.
@@ -464,7 +480,7 @@ def process_region_group(region: str, xlsx_paths, csv_list: list, summary_rows: 
 
         print(f"[{region}] {year}년 {[os.path.basename(p) for p in csv_paths]} 로딩 중...")
         candidates_by_dong, present_dongs = _load_land_candidates(region, csv_paths, needed_dongs, strip_sido, year)
-        for xlsx_path, deals, _ in loaded:
+        for xlsx_path, _, deals, _ in loaded:
             newly_matched, regressed = _match_deals(deals, candidates_by_dong, present_dongs, reverse_map, strip_sido, year)
             print(f"[{region}] {os.path.basename(xlsx_path)} {_year_label(year)}: {newly_matched}건 (그중 과거 법정동 회귀 매칭 {regressed}건)")
         # 이 연도의 CSV 후보는 다음 연도 처리 전에 해제한다.
@@ -473,12 +489,12 @@ def process_region_group(region: str, xlsx_paths, csv_list: list, summary_rows: 
 
     # loaded에서 하나씩 꺼내 저장 즉시 참조를 없애, 처리 끝난 xlsx가 계속 메모리에 남아있지 않도록 한다.
     while loaded:
-        xlsx_path, deals, target_count = loaded.pop(0)
+        xlsx_path, output_dir, deals, target_count = loaded.pop(0)
         total_count = len(deals)
-        success_count, year_counts = _write_output(region, xlsx_path, deals, target_count)
+        success_count, year_counts = _write_output(region, xlsx_path, output_dir, deals, target_count)
         land_rate = success_count / target_count if target_count else 0
         overall_rate = success_count / total_count if total_count else 0
-        summary_rows.append(
+        summary_rows_by_dir[output_dir].append(
             [os.path.basename(xlsx_path), total_count, target_count, success_count, land_rate, overall_rate]
             + [year_counts[year] for year, _ in BASIS_DIRS]
         )
@@ -495,12 +511,14 @@ def main():
     # 법정동 변경 이력(최신 -> 과거 역방향)은 전 지역 공통이므로 한 번만 읽는다.
     reverse_map = _load_bjd_reverse_map()
 
-    summary_rows = []
-    for region, (xlsx_paths, csv_list) in region_files.items():
-        print(f"\n=== [{region}] xlsx {len(xlsx_paths)}개, csv 연도: {[year for year, _ in csv_list]} ===")
-        process_region_group(region, xlsx_paths, csv_list, summary_rows, reverse_map)
+    # 요약 통계는 데이터셋(출력 폴더)별로 따로 모아 각 출력 폴더에 저장한다.
+    summary_rows_by_dir = {output_dir: [] for _, output_dir in DATASETS}
+    for region, (xlsx_items, csv_list) in region_files.items():
+        print(f"\n=== [{region}] xlsx {len(xlsx_items)}개, csv 연도: {[year for year, _ in csv_list]} ===")
+        process_region_group(region, xlsx_items, csv_list, summary_rows_by_dir, reverse_map)
 
-    _write_summary(summary_rows)
+    for output_dir, summary_rows in summary_rows_by_dir.items():
+        _write_summary(summary_rows, output_dir)
 
 
 if __name__ == "__main__":
