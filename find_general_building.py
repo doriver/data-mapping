@@ -12,19 +12,20 @@ from find_house_buillding import (
     BASIS_NUMERIC_EXTRA_COLUMNS,
     OUTPUT_EXTRA_COLUMNS,
     _match_address_basis_rows,
-    normalize_sigungu,
+    _normalize_dong_name,
     parse_beonji,
+    parse_daeji_wichi,
 )
 
 if sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
 
-RAW_DIR = "data/raw"
+RAW_DIR = r"D:\dev\data\processed\traded_general_building_processed\overall"
 # 전국 건축물대장 CSV(대장구분 미필터링, 809만행 규모).
 # 청크 단위로 읽으며 '일반' 대장구분 + 필요한 동만 추려낸다.
-BASIS_CSV = "data/basis/전국_건축물대장_csv_20260915104746.csv"
+BASIS_CSV = r"D:\dev\data\basis\building_ledger\표제부_2026_09.csv"
 BASIS_CSV_ENCODING = "utf-8"
-OUTPUT_DIR = "data/processed"
+OUTPUT_DIR = r"D:\dev\data\processed\traded_general_building_processed\building"
 SUMMARY_FILE_NAME = "표제부매핑_일반건물_요약통계.xlsx"  # 파일별 매칭 통계를 모아 OUTPUT_DIR에 저장한다.
 SUMMARY_SHEET_NAME = "요약통계"
 
@@ -38,10 +39,11 @@ CSV_CHUNK_SIZE = 200_000  # 대용량 전국 건축물대장 CSV를 청크 단�
 # (단독/다가구 스키마는 '지번' 대신 '번지', '건축물주용도' 대신 '주택유형'을 쓰므로 자동 제외됨).
 REQUIRED_COLUMNS = {"지번", "건축물주용도"}
 
-# 매칭(대장구분/시도/시군구/법정동/번/지/사용승인일/용도지역) + 붙임 컬럼(BASIS_EXTRA_COLUMNS)만 읽어 CSV 파싱 비용을 줄인다.
+# 매칭(대장구분/대지위치/번/지/사용승인일/용도지역) + 붙임 컬럼(BASIS_EXTRA_COLUMNS)만 읽어 CSV 파싱 비용을 줄인다.
 # 대지구분은 '총괄표제 존재여부'가 O인 지번주소의 표제부 상세 조회에서 산 지번을 구분하는 데 쓴다.
+# (시군구 키는 find_house_buillding.py와 같이 대지위치에서 번지를 떼어내 만든다.)
 BASIS_USECOLS = sorted(set(
-    ["대장구분", "시도", "시군구", "법정동", "번", "지", "대지구분", "사용승인일",
+    ["대장구분", "대지위치", "번", "지", "대지구분", "사용승인일",
      "연면적(㎡)", "대지면적(㎡)", "주용도", "용도지역코드명정보"]
     + BASIS_EXTRA_COLUMNS
 ))
@@ -76,7 +78,7 @@ def _load_deals(xlsx_path: str):
     total_count = len(deals)
 
     # 시군구 컬럼을 매칭키로 쓴다. 연속 공백을 1개로 줄여 건축물대장 쪽 키 표기와 맞춘다.
-    deals["_시군구"] = deals["시군구"].map(normalize_sigungu)
+    deals["_시군구"] = deals["시군구"].map(_normalize_dong_name)
 
     parsed = deals["지번"].map(parse_beonji)
     deals["_번지_접두어"] = [p[0] for p in parsed]
@@ -85,7 +87,7 @@ def _load_deals(xlsx_path: str):
     return deals, total_count
 
 
-"""전국 건축물대장 CSV를 청크 단위로 읽어, '일반' 대장구분만 남기고 시군구(시도+시군구+법정동 결합 문자열) 별로 묶은 후보 딕셔너리를 만든다.
+"""전국 건축물대장 CSV를 청크 단위로 읽어, '일반' 대장구분만 남기고 시군구(대지위치에서 번지를 뗀 "시도 구 법정동" 문자열) 별로 묶은 후보 딕셔너리를 만든다.
 
     전국 xlsx를 모두 처리하므로 동 단위 필터링 없이 전체를 대상으로 한다.
 """
@@ -104,9 +106,10 @@ def _load_basis_candidates(basis_csv_path: str) -> dict:
             continue
 
         chunk = chunk.copy()
-        # 시도/시군구/법정동 중 비어있는 값은 빈 문자열로 취급해 그대로 결합한다.
-        dong_parts = chunk["시도"].fillna("") + " " + chunk["시군구"].fillna("") + " " + chunk["법정동"].fillna("")
-        chunk["_시군구"] = dong_parts.map(normalize_sigungu)
+        # CSV에 시도/시군구/법정동 컬럼이 따로 없으므로, 대지위치에서 번지를 떼어낸 문자열을 시군구 키로 쓴다.
+        # (이전에는 시도/시군구/법정동 컬럼을 빈 값은 빈 문자열로 취급해 결합했었다.)
+        chunk["_시군구"] = chunk["대지위치"].map(parse_daeji_wichi)
+        chunk = chunk[chunk["_시군구"].notna()]
         chunk["_번_정수"] = pd.to_numeric(chunk["번"], errors="coerce")
         chunk["_지_정수"] = pd.to_numeric(chunk["지"], errors="coerce").fillna(0)
         chunk = chunk[chunk["_번_정수"].notna()].copy()
