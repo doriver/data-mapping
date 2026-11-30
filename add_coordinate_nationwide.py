@@ -193,7 +193,14 @@ def _load_coord_by_address(region: str, shp_paths: list) -> tuple:
 def _add_coordinates_and_write(region: str, xlsx_path: str, output_dir: str, lon_by_key: pd.Series, lat_by_key: pd.Series) -> dict:
     # 확정번지는 값이 전부 숫자 형태(예: "1556")면 float로 추론돼 "1556.0"이 되므로 문자열로 고정해서 읽는다.
     # PNU는 매핑에 쓰지 않지만, 출력에 그대로 다시 쓰이는 컬럼이라 19자리 숫자로 바뀌지 않게 문자열로 읽는다.
-    deals = pd.read_excel(xlsx_path, header=HEADER_ROW, dtype={"PNU": str, DEAL_JIBUN_COLUMN: str})
+    # calamine 엔진은 openpyxl보다 읽기가 훨씬 빠르다. (find_building_land.py와 같은 엔진)
+    # 단독다가구/일반건물 land xlsx는 1행의 통계 셀(연도별 매칭 건수, AA1/AF1)이 표보다 오른쪽 열까지 쓰여 있어,
+    # 헤더가 빈 그 열들이 "Unnamed: 25" 같은 빈 컬럼으로 함께 읽힌다. usecols로 헤더 이름이 있는 열만 읽어 애초에 생기지 않게 한다.
+    # (헤더가 비어 있는 열은 값이 있어도 읽지 않는다.)
+    deals = pd.read_excel(
+        xlsx_path, header=HEADER_ROW, dtype={"PNU": str, DEAL_JIBUN_COLUMN: str}, engine="calamine",
+        usecols=lambda col: not str(col).startswith("Unnamed:"),
+    )
     total_count = len(deals)
     address_key = pd.Series(
         [_deal_address_key(s, b) for s, b in zip(deals[DEAL_DONG_COLUMN], deals[DEAL_JIBUN_COLUMN])],
