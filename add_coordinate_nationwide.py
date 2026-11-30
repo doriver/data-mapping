@@ -16,7 +16,14 @@ import pandas as pd
 if sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
 
-RAW_DIR = r"D:\dev\data\processed\traded_house_processed\land"
+# (입력 폴더, 출력 폴더) 목록. 토지/단독다가구/일반건물 실거래의 토지매핑 결과(land)에 좌표를 붙여 각자의 coordinate 폴더에 저장한다.
+# 세 데이터셋 모두 표 헤더 행(HEADER_ROW)과 '시군구'/'확정번지' 컬럼 형식이 같다.
+# 지역마다 SHP는 한 번만 읽고 세 데이터셋의 같은 지역 xlsx를 모두 처리한다. (SHP 읽기가 가장 오래 걸리므로)
+DATASETS = [
+    (r"D:\dev\data\processed\traded_land_processed\land", r"D:\dev\data\processed\traded_land_processed\coordinate"),
+    (r"D:\dev\data\processed\traded_house_processed\land", r"D:\dev\data\processed\traded_house_processed\coordinate"),
+    (r"D:\dev\data\processed\traded_general_building_processed\land", r"D:\dev\data\processed\traded_general_building_processed\coordinate"),
+]
 BASIS_DIR = r"D:\dev\data\basis\cadastral_map"
 # 지역 판별 목록. 지적도 SHP 파일명 접두어(첫 '_' 앞) 기준이다. (예: "충북_2606_지적도(2).shp" -> "충북")
 REGION_NAMES = [
@@ -46,7 +53,6 @@ PNU_SAN_DIGIT = "2"
 DEAL_DONG_COLUMN = "시군구"
 DEAL_JIBUN_COLUMN = "확정번지"
 HEADER_ROW = 5  # 2 , find_land(_nationwide)가 만든 "_매핑" xlsx의 실제 표 헤더 행(0-index)
-OUTPUT_DIR = r"D:\dev\data\processed\traded_whole\coordinate"
 DATA_START_ROW = 5  # 0-index. 상단 요약 행 + 빈 줄을 남기고 그 아래부터 표 작성
 
 
@@ -62,19 +68,25 @@ def _match_region(filename: str):
 
 
 def discover_region_files():
-    """RAW_DIR의 xlsx와 BASIS_DIR의 shp를 파일명 접두어(지역명) 기준으로 짝짓는다.
+    """DATASETS 입력 폴더들의 xlsx와 BASIS_DIR의 shp를 파일명 접두어(지역명) 기준으로 짝짓는다.
 
     같은 지역의 실거래가(매핑) xlsx는 연도별로 여러 개 있을 수 있으므로 개수 제한 없이 모두 모은다.
+    데이터셋이 달라도 같은 지역이면 한 묶음으로 모아 SHP를 한 번만 읽게 하고, xlsx마다 자기 데이터셋의 출력 폴더를 함께 기억해 둔다.
+    엑셀이 파일을 열어 둘 때 생기는 잠금 파일(~$로 시작)은 읽을 수 없으므로 건너뛴다.
     같은 지역의 SHP도 용량 문제로 여러 파트로 쪼개져 있을 수 있으므로(예: 경기_26_지적도(2).shp)
     csv와 달리 지역당 1개로 제한하지 않고 모두 모아 이후 합쳐서 사용한다.
+    반환: {지역명: ([(xlsx 경로, 출력 폴더), ...], [shp 경로, ...])}
     """
     xlsx_by_region = {}
-    for path in glob.glob(os.path.join(RAW_DIR, "*.xlsx")):
-        region = _match_region(os.path.basename(path))
-        if region is None:
-            print(f"건너뜀: 지역명을 알 수 없는 실거래가 파일 - {path}")
-            continue
-        xlsx_by_region.setdefault(region, []).append(path)
+    for raw_dir, output_dir in DATASETS:
+        for path in sorted(glob.glob(os.path.join(raw_dir, "*.xlsx"))):
+            if os.path.basename(path).startswith("~$"):
+                continue
+            region = _match_region(os.path.basename(path))
+            if region is None:
+                print(f"건너뜀: 지역명을 알 수 없는 실거래가 파일 - {path}")
+                continue
+            xlsx_by_region.setdefault(region, []).append((path, output_dir))
 
     shp_by_region = {}
     for path in glob.glob(os.path.join(BASIS_DIR, "*.shp")):
@@ -178,7 +190,7 @@ def _load_coord_by_address(region: str, shp_paths: list) -> tuple:
     return lon_by_key, lat_by_key
 
 
-def _add_coordinates_and_write(region: str, xlsx_path: str, lon_by_key: pd.Series, lat_by_key: pd.Series) -> dict:
+def _add_coordinates_and_write(region: str, xlsx_path: str, output_dir: str, lon_by_key: pd.Series, lat_by_key: pd.Series) -> dict:
     # 확정번지는 값이 전부 숫자 형태(예: "1556")면 float로 추론돼 "1556.0"이 되므로 문자열로 고정해서 읽는다.
     # PNU는 매핑에 쓰지 않지만, 출력에 그대로 다시 쓰이는 컬럼이라 19자리 숫자로 바뀌지 않게 문자열로 읽는다.
     deals = pd.read_excel(xlsx_path, header=HEADER_ROW, dtype={"PNU": str, DEAL_JIBUN_COLUMN: str})
@@ -197,8 +209,8 @@ def _add_coordinates_and_write(region: str, xlsx_path: str, lon_by_key: pd.Serie
     print(f"[{region}] {os.path.basename(xlsx_path)} 좌표 매칭 성공 건수: {matched_count} / {target_count}")
 
     _xlsx_name, _xlsx_ext = os.path.splitext(os.path.basename(xlsx_path))
-    output_path = os.path.join(OUTPUT_DIR, f"{_xlsx_name}_좌표{_xlsx_ext}")
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(output_dir, f"{_xlsx_name}_좌표{_xlsx_ext}")
+    os.makedirs(output_dir, exist_ok=True)
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         deals.to_excel(writer, sheet_name="실거래가", index=False, startrow=DATA_START_ROW)
         sheet = writer.sheets["실거래가"]
@@ -219,16 +231,20 @@ def _add_coordinates_and_write(region: str, xlsx_path: str, lon_by_key: pd.Serie
         "matched": matched_count,
         "success_rate": success_rate,
         "output": output_path,
+        "output_dir": output_dir,
     }
 
 
-def process_region_group(region: str, xlsx_paths: list, shp_paths: list) -> list:
-    """같은 지역의 xlsx 여러 개가 좌표 매핑을 공유하므로, SHP는 지역당 한 번만 읽는다."""
+def process_region_group(region: str, xlsx_items: list, shp_paths: list) -> list:
+    """같은 지역의 xlsx 여러 개(데이터셋 무관)가 좌표 매핑을 공유하므로, SHP는 지역당 한 번만 읽는다.
+
+    xlsx_items: [(xlsx 경로, 출력 폴더), ...]. 각 xlsx는 자기 데이터셋의 출력 폴더에 저장한다.
+    """
     lon_by_key, lat_by_key = _load_coord_by_address(region, shp_paths)
 
     summaries = []
-    for xlsx_path in xlsx_paths:
-        summaries.append(_add_coordinates_and_write(region, xlsx_path, lon_by_key, lat_by_key))
+    for xlsx_path, output_dir in xlsx_items:
+        summaries.append(_add_coordinates_and_write(region, xlsx_path, output_dir, lon_by_key, lat_by_key))
 
     # 이 지역의 좌표 매핑(lon_by_key/lat_by_key)은 다음 지역 처리 전에 해제한다.
     del lon_by_key, lat_by_key
@@ -243,8 +259,8 @@ def main():
         return
 
     summaries = []
-    for region, (xlsx_paths, shp_paths) in region_files.items():
-        summaries.extend(process_region_group(region, xlsx_paths, shp_paths))
+    for region, (xlsx_items, shp_paths) in region_files.items():
+        summaries.extend(process_region_group(region, xlsx_items, shp_paths))
 
     print("\n=== 전국 좌표 추가 처리 요약 ===")
     for s in summaries:
@@ -254,28 +270,31 @@ def main():
 
     # 원본 파일명별 핵심 통계(확정번지 있는 행 수, 좌표 매칭 성공 건수, 좌표 매칭 성공률)를
     # 개별 좌표 xlsx를 일일이 열어보지 않고 한눈에 비교할 수 있도록 별도 요약 xlsx로 모아둔다.
-    summary_rows = [
-        {
-            "원본파일명": s["file"],
-            "확정번지 있는 행 수": s["target"],
-            "좌표 매칭 성공 건수": s["matched"],
-            "좌표 매칭 성공률": f"{s['success_rate']:.1%}",
-        }
-        for s in summaries
-    ]
-    if summary_rows:
-        avg_success_rate = sum(s["success_rate"] for s in summaries) / len(summaries)
-        summary_rows.append({
-            "원본파일명": "평균",
-            "확정번지 있는 행 수": "",
-            "좌표 매칭 성공 건수": "",
-            "좌표 매칭 성공률": f"{avg_success_rate:.1%}",
-        })
+    # 데이터셋(출력 폴더)별로 따로 모아 각 출력 폴더에 저장한다.
+    for _, output_dir in DATASETS:
+        dataset_summaries = [s for s in summaries if s["output_dir"] == output_dir]
+        summary_rows = [
+            {
+                "원본파일명": s["file"],
+                "확정번지 있는 행 수": s["target"],
+                "좌표 매칭 성공 건수": s["matched"],
+                "좌표 매칭 성공률": f"{s['success_rate']:.1%}",
+            }
+            for s in dataset_summaries
+        ]
+        if summary_rows:
+            avg_success_rate = sum(s["success_rate"] for s in dataset_summaries) / len(dataset_summaries)
+            summary_rows.append({
+                "원본파일명": "평균",
+                "확정번지 있는 행 수": "",
+                "좌표 매칭 성공 건수": "",
+                "좌표 매칭 성공률": f"{avg_success_rate:.1%}",
+            })
 
-        os.makedirs(OUTPUT_DIR, exist_ok=True)
-        summary_path = os.path.join(OUTPUT_DIR, "통계_요약_좌표추가.xlsx")
-        pd.DataFrame(summary_rows).to_excel(summary_path, sheet_name="통계", index=False)
-        print(f"통계 요약 저장: {summary_path}")
+            os.makedirs(output_dir, exist_ok=True)
+            summary_path = os.path.join(output_dir, "통계_요약_좌표추가.xlsx")
+            pd.DataFrame(summary_rows).to_excel(summary_path, sheet_name="통계", index=False)
+            print(f"통계 요약 저장: {summary_path}")
 
 
 if __name__ == "__main__":
