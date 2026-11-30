@@ -269,6 +269,7 @@ def _load_land_candidates(region: str, csv_paths: list, needed_dongs: set, strip
     lookup_dong은 _match_deals에서 정한, 이 csv에서 실제로 조회할 법정동 비교 키다.
     (실거래 시군구가 csv에 있으면 그 키, 없으면 법정동 변경 이력으로 회귀한 과거 법정동 키, 둘 다 없으면 None)
     확정번지가 '산'으로 시작하면 '산'을 뗀 나머지를 지번과 비교하고, 대장구분명이 '산'인 후보만 허용한다.
+    일반 지번이면 대장구분명이 '산'이 아닌 후보만 허용한다. (같은 번지의 산 필지 때문에 후보가 2건이 되는 것을 막는다)
     후보가 정확히 1개일 때만 확정하며, (고유번호, 토지면적, 공시지가)를 반환한다. 실패하면 (None, None, None).
 """
 def _match_deal(deal: dict, candidates_by_dong: dict, lookup_dong):
@@ -283,6 +284,9 @@ def _match_deal(deal: dict, candidates_by_dong: dict, lookup_dong):
     mask = candidates["지번"] == beonji_key
     if is_san:
         mask &= candidates["대장구분명"] == "산"
+    else:
+        # 일반 지번이면 같은 번지의 산 필지가 후보에 섞여 2건이 되지 않도록 산 필지를 제외한다.
+        mask &= candidates["대장구분명"] != "산"
     hits = candidates[mask]
 
     if len(hits) != 1:
