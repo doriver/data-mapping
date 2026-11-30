@@ -226,6 +226,9 @@ def _add_coordinates_and_write(region: str, xlsx_path: str, output_dir: str, lon
         sheet["A3"] = f"좌표 매칭 성공 건수: {matched_count}"
         success_rate = matched_count / target_count if target_count else 0
         sheet["F3"] = f"좌표 매칭 성공률: {success_rate:.1%}"
+        # 확정번지가 없는 행까지 포함한 전체 건수 대비 좌표 매칭 성공률 (matched / total)
+        total_success_rate = matched_count / total_count if total_count else 0
+        sheet["F1"] = f"전체 대비 좌표 매칭 성공률: {total_success_rate:.1%}"
 
     print(f"[{region}] 완료: {output_path}")
 
@@ -237,6 +240,7 @@ def _add_coordinates_and_write(region: str, xlsx_path: str, output_dir: str, lon
         "target": target_count,
         "matched": matched_count,
         "success_rate": success_rate,
+        "total_success_rate": total_success_rate,
         "output": output_path,
         "output_dir": output_dir,
     }
@@ -283,19 +287,24 @@ def main():
         summary_rows = [
             {
                 "원본파일명": s["file"],
+                "전체 건수": s["total"],
                 "확정번지 있는 행 수": s["target"],
                 "좌표 매칭 성공 건수": s["matched"],
                 "좌표 매칭 성공률": f"{s['success_rate']:.1%}",
+                "전체 대비 좌표 매칭 성공률": f"{s['total_success_rate']:.1%}",
             }
             for s in dataset_summaries
         ]
         if summary_rows:
             avg_success_rate = sum(s["success_rate"] for s in dataset_summaries) / len(dataset_summaries)
+            avg_total_success_rate = sum(s["total_success_rate"] for s in dataset_summaries) / len(dataset_summaries)
             summary_rows.append({
                 "원본파일명": "평균",
+                "전체 건수": "",
                 "확정번지 있는 행 수": "",
                 "좌표 매칭 성공 건수": "",
                 "좌표 매칭 성공률": f"{avg_success_rate:.1%}",
+                "전체 대비 좌표 매칭 성공률": f"{avg_total_success_rate:.1%}",
             })
 
             os.makedirs(output_dir, exist_ok=True)
