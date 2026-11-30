@@ -24,11 +24,14 @@ REGION_NAMES = [
     "경기", "강원", "충청북", "충청남", "전북", "전라남", "경상북", "경상남", "제주",
 ]
 SHP_ENCODING = "cp949"
-SHP_PNU_FIELD = "A1"  # 지적도 SHP 필드명. 서울/경기 SHP 기준으로 확인됨(다른 지역은 다를 수 있음)
 # 지번주소 매핑에 쓰는 지적도 필드. (세종/강원/전남광주통합특별시 SHP 기준으로 확인)
 SHP_DONG_FIELD = "A3"  # 법정동명 (예: "세종특별자치시  반곡동", 공백이 2칸인 경우가 있어 정규화해서 비교)
 SHP_JIBUN_FIELD = "A4"  # 지번 (예: "830-134"). 산 필지도 '산' 없이 숫자만 들어 있다.
-SHP_JIBUN_LABEL_FIELD = "A5"  # 지번+지목 표기 (예: "830-134 대", "산72-6 임"). '산'으로 시작하면 산 필지로 본다.
+# PNU. 매핑 키가 아니라 산 여부 판단에만 쓴다. 11번째 자리(대지/산 구분)가 '2'면 산, '1'이면 일반 필지다.
+# A5(지번+지목 표기, 예: "산72-6 임")는 산 필지인데도 '산'이 빠진 경우(예: "3-3도")가 있어 산 여부 판단에 쓰지 않는다.
+SHP_PNU_FIELD = "A1"
+PNU_SAN_DIGIT_INDEX = 10  # 0-index
+PNU_SAN_DIGIT = "2"
 DEAL_DONG_COLUMN = "시군구"
 DEAL_JIBUN_COLUMN = "확정번지"
 HEADER_ROW = 5  # 2 , find_land(_nationwide)가 만든 "_매핑" xlsx의 실제 표 헤더 행(0-index)
@@ -117,18 +120,17 @@ def _deal_address_key(sigungu, beonji):
     파트마다 원본(투영) 좌표계에서 representative_point(폴리곤 내부가 보장되는 점)를
     구한 뒤, 그 점만 위경도(EPSG:4326/WGS84) 좌표계로 변환한다.
     centroid(무게중심)는 오목한 필지에서 폴리곤 밖으로 벗어날 수 있어 사용하지 않는다.
-    키는 법정동명(A3, 정규화) + 지번(A4) + 산 여부(A5가 '산'으로 시작하는지)다.
-    파트가 겹쳐 같은 필지(같은 키 + 같은 PNU)가 두 번 나오면 첫 값만 쓰고,
-    같은 키에 서로 다른 필지(PNU)가 2개 이상이면 어느 쪽인지 알 수 없으므로 그 키는 매핑에서 뺀다.
+    키는 법정동명(A3, 정규화) + 지번(A4) + 산 여부(PNU(A1) 11번째 자리가 '2'인지)다.
+    같은 키에 필지가 2개 이상이면 어느 쪽인지 알 수 없으므로 그 키는 매핑에서 뺀다.
+    (전 지역 확인 결과 SHP 파트끼리 겹치는 필지는 없어, 파트 간 중복은 따로 처리하지 않는다)
 """
 def _load_coord_by_address(region: str, shp_paths: list) -> tuple:
     parts = []
     for shp_path in shp_paths:
         # geometry 계산과 키 생성에 필요한 필드만 읽어 불필요한 속성 컬럼 로딩을 피한다.
-        # PNU(A1)는 매핑 키가 아니라, 파트 간 같은 필지 중복을 가려내는 데만 쓴다.
         gdf = gpd.read_file(
             shp_path, encoding=SHP_ENCODING,
-            columns=[SHP_PNU_FIELD, SHP_DONG_FIELD, SHP_JIBUN_FIELD, SHP_JIBUN_LABEL_FIELD],
+            columns=[SHP_PNU_FIELD, SHP_DONG_FIELD, SHP_JIBUN_FIELD],
         )
         print(f"[{region}] {os.path.basename(shp_path)} 레코드 수: {len(gdf)}, 원본 좌표계(CRS): {gdf.crs}")
 
@@ -138,24 +140,18 @@ def _load_coord_by_address(region: str, shp_paths: list) -> tuple:
         # 법정동명 고유값은 수천 개 수준이므로 고유값만 정규화해 map으로 펼친다.
         dong = gdf[SHP_DONG_FIELD].map({name: normalize_sigungu(name) for name in gdf[SHP_DONG_FIELD].unique()})
         jibun = gdf[SHP_JIBUN_FIELD].str.strip()
-        is_san = gdf[SHP_JIBUN_LABEL_FIELD].fillna("").str.strip().str.startswith("산")
+        is_san = gdf[SHP_PNU_FIELD].fillna("").str.strip().str[PNU_SAN_DIGIT_INDEX] == PNU_SAN_DIGIT
         key = dong + "|" + jibun + "|" + pd.Series(np.where(is_san, "산", "일반"), index=gdf.index)
         # 법정동명/지번이 비어 있으면 키가 NaN이 되고, 실거래와 매칭될 수 없으므로 뺀다.
         valid = key.notna() & (jibun.fillna("") != "")
         parts.append(pd.DataFrame({
             "key": key[valid].values,
-            "pnu": gdf.loc[valid, SHP_PNU_FIELD].values,
             "lon": point_4326.x[valid].values,
             "lat": point_4326.y[valid].values,
         }))
         del gdf, point, point_4326, dong, jibun, is_san, key
 
     coords = pd.concat(parts, ignore_index=True)
-    # 파트 여러 개를 합쳤을 때 같은 필지(키와 PNU가 모두 같음)가 겹치는 경우, 첫 번째 값만 남긴다.
-    same_parcel = coords.duplicated(subset=["key", "pnu"])
-    if same_parcel.any():
-        print(f"[{region}] SHP 파트 간 중복 필지 {same_parcel.sum()}건 발견 - 첫 값 사용")
-        coords = coords[~same_parcel]
     # 같은 지번주소에 서로 다른 필지가 여러 개면 좌표를 정할 수 없으므로 매핑에서 뺀다.
     ambiguous = coords["key"].duplicated(keep=False)
     if ambiguous.any():
@@ -170,6 +166,7 @@ def _load_coord_by_address(region: str, shp_paths: list) -> tuple:
 
 def _add_coordinates_and_write(region: str, xlsx_path: str, lon_by_key: pd.Series, lat_by_key: pd.Series) -> dict:
     # 확정번지는 값이 전부 숫자 형태(예: "1556")면 float로 추론돼 "1556.0"이 되므로 문자열로 고정해서 읽는다.
+    # PNU는 매핑에 쓰지 않지만, 출력에 그대로 다시 쓰이는 컬럼이라 19자리 숫자로 바뀌지 않게 문자열로 읽는다.
     deals = pd.read_excel(xlsx_path, header=HEADER_ROW, dtype={"PNU": str, DEAL_JIBUN_COLUMN: str})
     total_count = len(deals)
     address_key = pd.Series(
