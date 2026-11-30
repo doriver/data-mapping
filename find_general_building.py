@@ -7,6 +7,7 @@ import sys
 import pandas as pd
 
 from find_house_buillding import (
+    BASIS_CSV_COLUMN_RENAME,
     BASIS_EXTRA_COLUMN_RENAME,
     BASIS_EXTRA_COLUMNS,
     BASIS_NUMERIC_EXTRA_COLUMNS,
@@ -16,6 +17,8 @@ from find_house_buillding import (
     parse_beonji,
     parse_daeji_wichi,
 )
+# 실거래 건축물주용도 -> 건축물대장 주용도 허용값 매핑은 find_overall_ledger_building.py와 같은 것을 쓴다.
+from find_overall_ledger_building import GENERAL_TYPE_TO_JUYONGDO
 
 if sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
@@ -24,7 +27,7 @@ RAW_DIR = r"D:\dev\data\processed\traded_general_building_processed\overall"
 # 전국 건축물대장 CSV(대장구분 미필터링, 809만행 규모).
 # 청크 단위로 읽으며 '일반' 대장구분 + 필요한 동만 추려낸다.
 BASIS_CSV = r"D:\dev\data\basis\building_ledger\표제부_2026_09.csv"
-BASIS_CSV_ENCODING = "utf-8"
+BASIS_CSV_ENCODING = "utf-8-sig"  # CSV가 BOM 포함 UTF-8이라, BOM이 첫 컬럼명에 붙지 않도록 utf-8-sig로 읽는다.
 OUTPUT_DIR = r"D:\dev\data\processed\traded_general_building_processed\building"
 SUMMARY_FILE_NAME = "표제부매핑_일반건물_요약통계.xlsx"  # 파일별 매칭 통계를 모아 OUTPUT_DIR에 저장한다.
 SUMMARY_SHEET_NAME = "요약통계"
@@ -39,14 +42,13 @@ CSV_CHUNK_SIZE = 200_000  # 대용량 전국 건축물대장 CSV를 청크 단�
 # (단독/다가구 스키마는 '지번' 대신 '번지', '건축물주용도' 대신 '주택유형'을 쓰므로 자동 제외됨).
 REQUIRED_COLUMNS = {"지번", "건축물주용도"}
 
-# 매칭(대장구분/대지위치/번/지/사용승인일/용도지역) + 붙임 컬럼(BASIS_EXTRA_COLUMNS)만 읽어 CSV 파싱 비용을 줄인다.
+# 매칭(대장구분/대지위치/번/지/사용승인일) + 붙임 컬럼(BASIS_EXTRA_COLUMNS)만 읽어 CSV 파싱 비용을 줄인다.
 # 대지구분은 '총괄표제 존재여부'가 O인 지번주소의 표제부 상세 조회에서 산 지번을 구분하는 데 쓴다.
 # (시군구 키는 find_house_buillding.py와 같이 대지위치에서 번지를 떼어내 만든다.)
-BASIS_USECOLS = sorted(set(
-    ["대장구분", "대지위치", "번", "지", "대지구분", "사용승인일",
-     "연면적(㎡)", "대지면적(㎡)", "주용도", "용도지역코드명정보"]
-    + BASIS_EXTRA_COLUMNS
-))
+# CSV 실제 헤더명(예: 대장_구분_코드_명, 대지_위치, 주_용도_코드_명)은 내부 컬럼명과 다르므로, find_house_buillding.py와 같이
+# BASIS_CSV_COLUMN_RENAME의 키(CSV 헤더)로 읽고, 읽은 직후 값(내부 컬럼명)으로 바꾼다.
+# (표제부 CSV에 용도지역 컬럼이 없어 용도지역 서브키는 제거했다.)
+BASIS_USECOLS = list(BASIS_CSV_COLUMN_RENAME.keys())
 
 
 """헤더만 읽어 일반건물 실거래 스키마(지번/건축물주용도 컬럼 보유) 파일인지 확인한다."""
@@ -101,6 +103,7 @@ def _load_basis_candidates(basis_csv_path: str) -> dict:
         basis_csv_path, encoding=BASIS_CSV_ENCODING, dtype=str, usecols=BASIS_USECOLS, chunksize=CSV_CHUNK_SIZE
     )
     for chunk in reader:
+        chunk = chunk.rename(columns=BASIS_CSV_COLUMN_RENAME)
         chunk = chunk[chunk["대장구분"] == "일반"]
         if chunk.empty:
             continue
@@ -120,11 +123,6 @@ def _load_basis_candidates(basis_csv_path: str) -> dict:
         chunk["_사용승인연도"] = pd.to_numeric(chunk["사용승인일"].astype(str).str[:4], errors="coerce")
         for col in BASIS_NUMERIC_EXTRA_COLUMNS:
             chunk[col] = pd.to_numeric(chunk[col], errors="coerce")
-        # 용도지역코드명정보는 콤마로 구분된 다중 값 문자열(예: "자연녹지지역, 도시지역, 제1종일반주거지역").
-        # 실거래 용도지역 값('제1종일반주거')은 접미사(지역/구역) 없이 축약되어 있어 부분 포함으로 비교한다.
-        chunk["_용도지역_토큰"] = chunk["용도지역코드명정보"].apply(
-            lambda v: [t.strip() for t in v.split(",")] if isinstance(v, str) else []
-        )
 
         chunks.append(chunk)
 
@@ -154,17 +152,22 @@ def _match_deal(deal: dict, candidates_by_dong: dict):
     )
     hits = candidates[mask]
 
-    # 서브 매핑키: 건축년도 -> 건축물주용도 -> 용도지역 -> 대지면적 순으로, 후보가 2개 이상일 때만 한 단계씩 더 좁힌다.
-    if len(hits) >= 2:
-        hits = hits[hits["_사용승인연도"] == deal["건축년도"]]
-    if len(hits) >= 2:
-        hits = hits[hits["주용도"] == deal["건축물주용도"]]
-    # 용도지역 값이 비어있으면(NaN이거나 "-") 문자열 포함 비교를 할 수 없으므로, 이 단계는 건너뛰고 다음 서브키로 넘어간다.
-    yongdo_jiyeok = deal["용도지역"]
-    if len(hits) >= 2 and isinstance(yongdo_jiyeok, str) and yongdo_jiyeok not in ("", EMPTY_VALUE):
-        hits = hits[hits["_용도지역_토큰"].apply(lambda tokens: any(yongdo_jiyeok in t for t in tokens))]
-    if len(hits) >= 2:
-        hits = hits[hits["대지면적(㎡)"] == deal["대지면적(㎡)"]]
+    # 서브 매핑키: 건축년도 -> 건축물주용도 -> 대지면적 순으로, 후보가 2개 이상일 때만 한 단계씩 더 좁힌다.
+    # (용도지역 서브키는 표제부 CSV에 용도지역 컬럼이 없어 제거했다.)
+    # 어떤 서브 매핑키를 적용한 결과가 0개면 그 키는 건너뛰고, 직전 후보를 유지한 채 다음 키로 넘어간다.
+    # 건축물주용도는 GENERAL_TYPE_TO_JUYONGDO로 허용되는 대장 주용도 값들 중 하나면 일치로 본다(매핑에 없는 값은 공집합 -> 0개 -> 건너뜀).
+    allowed_juyongdo = GENERAL_TYPE_TO_JUYONGDO.get(deal["건축물주용도"], set())
+    sub_key_filters = [
+        lambda df: df["_사용승인연도"] == deal["건축년도"],
+        lambda df: df["주용도"].isin(allowed_juyongdo),
+        lambda df: df["대지면적(㎡)"] == deal["대지면적(㎡)"],
+    ]
+    for sub_key_filter in sub_key_filters:
+        if len(hits) < 2:
+            break
+        narrowed = hits[sub_key_filter(hits)]
+        if not narrowed.empty:
+            hits = narrowed
 
     if len(hits) != 1:
         return None
