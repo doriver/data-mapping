@@ -55,7 +55,7 @@ CSV_ENCODING = "cp949"
 CSV_CHUNK_SIZE = 200_000
 CSV_USECOLS = ["고유번호", "법정동명", "지번", "지목명", "용도지역명1", "토지면적", "대장구분명", "공시지가", "도로접면코드"]
 HEADER_ROW = 12  # 실제 표 헤더가 있는 엑셀 행(0-index)
-OUTPUT_DIR = r"D:\dev\data\processed\traded_land_processed"
+OUTPUT_DIR = r"D:\dev\data\processed\traded_land_processed\land"
 DATA_START_ROW = 5  # 0-index. 상단 4행(전체/제외/처리대상/성공 건수) + 빈 줄을 남기고 그 아래부터 표 작성
 AREA_TOLERANCE = 0.01
 # 실거래 용도지역 -> 토지특성정보 용도지역명1 별칭. 같은 용도지역인데 표기가 다른 경우 비교 전에 맞춘다.
