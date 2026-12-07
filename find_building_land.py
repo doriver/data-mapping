@@ -14,12 +14,20 @@ import pandas as pd
 if sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
 
-# (실거래 xlsx 입력 폴더, 결과 출력 폴더) 목록. 각 입력 폴더 바로 아래에 있는 .xlsx 파일만 대상
+# (실거래 xlsx 입력 폴더, 결과 출력 폴더, 요약 통계 저장 폴더) 목록. 각 입력 폴더 바로 아래에 있는 .xlsx 파일만 대상
 # 같은 지역이면 모든 데이터셋(단독다가구/일반건물)의 xlsx를 함께 올려 연도별 csv를 한 번만 읽고 매칭한 뒤,
-# 저장은 이 목록 순서대로(단독다가구 -> 일반건물) 각자의 출력 폴더에 따로 한다. 요약 통계도 출력 폴더마다 따로 만든다.
+# 저장은 이 목록 순서대로(단독다가구 -> 일반건물) 각자의 출력 폴더에 따로 한다. 요약 통계도 데이터셋마다 따로 만들어 각자의 요약 통계 저장 폴더에 저장한다.
 DATASETS = [
-    (r"D:\dev\data\processed\traded_house_processed\building", r"D:\dev\data\processed\traded_house_processed\land"),
-    (r"D:\dev\data\processed\traded_general_building_processed\building", r"D:\dev\data\processed\traded_general_building_processed\land"),
+    (
+        r"D:\dev\data\processed\traded_house_processed\building",
+        r"D:\dev\data\processed\traded_house_processed\land",
+        r"D:\dev\data\processed\traded_house_processed\통계",
+    ),
+    (
+        r"D:\dev\data\processed\traded_general_building_processed\building",
+        r"D:\dev\data\processed\traded_general_building_processed\land",
+        r"D:\dev\data\processed\traded_general_building_processed\통계",
+    ),
 ]
 # (연도, 경로) 목록. 리스트 순서가 곧 매칭 우선순위다. 각 경로 바로 아래에 있는 .csv 파일만 대상
 # 1차로 첫 연도(26) 토지특성정보로 전체 실거래를 매칭하고, 이후 연도(25 -> 24 -> 23)는 앞 연도까지 매칭 안 된 행만 재매칭한다.
@@ -37,7 +45,7 @@ CSV_CHUNK_SIZE = 200_000
 HEADER_ROW = 2  # find_house_buillding.py/find_general_building.py가 저장한 xlsx의 실제 표 헤더 행(0-index)
 OUTPUT_SHEET_NAME = "실거래가"
 DATA_START_ROW = 5  # 토지 실거래쪽이랑 맞춤0-index. 1행에 통계 요약, 2행은 빈 줄
-SUMMARY_FILE_NAME = "건물토지매핑_요약통계.xlsx"  # 파일별 매칭 통계를 모아 데이터셋별 출력 폴더에 각각 저장한다.
+SUMMARY_FILE_NAME = "건물토지매핑_요약통계.xlsx"  # 파일별 매칭 통계를 모아 데이터셋별 요약 통계 저장 폴더(DATASETS 3번째 값)에 각각 저장한다.
 SUMMARY_SHEET_NAME = "요약통계"
 
 # 파일명이 이 이름들 중 하나로 시작하면 해당 지역으로 판별한다. (find_traded_land.py와 동일)
@@ -155,7 +163,7 @@ def _dong_with_prev(dong: str, reverse_map: dict) -> list:
 """
 def discover_region_files():
     xlsx_by_region = {}
-    for raw_dir, output_dir in DATASETS:
+    for raw_dir, output_dir, _ in DATASETS:
         for path in sorted(glob.glob(os.path.join(raw_dir, "*.xlsx"))):
             if os.path.basename(path).startswith("~$"):
                 continue
@@ -396,9 +404,9 @@ def _write_output(region: str, xlsx_path: str, output_dir: str, deals, target_co
     토지 매핑 성공률은 PNU 개수 / 확정번지 개수, 전체 매핑 성공률은 PNU 개수 / 전체 개수다.
     성공률 뒤에는 연도별 매칭 건수 컬럼(BASIS_DIRS 우선순위 순서)이 붙는다.
     마지막에 합계 행(개수 합계)과 성공률 평균 행(파일별 성공률의 단순 평균)을 덧붙인다.
-    데이터셋마다 한 번씩 호출되며, 그 데이터셋의 출력 폴더(output_dir)에 저장한다.
+    데이터셋마다 한 번씩 호출되며, 그 데이터셋의 요약 통계 저장 폴더(summary_dir, DATASETS 3번째 값)에 저장한다.
 """
-def _write_summary(summary_rows: list, output_dir: str):
+def _write_summary(summary_rows: list, summary_dir: str):
     year_columns = [f"{_year_label(year)} 건수" for year, _ in BASIS_DIRS]
     summary = pd.DataFrame(
         summary_rows,
@@ -414,8 +422,8 @@ def _write_summary(summary_rows: list, output_dir: str):
     summary.loc[len(summary)] = ["합계", total_count, total_beonji, total_pnu, None, None] + total_year_counts
     summary.loc[len(summary)] = ["성공률 평균", None, None, None, mean_land_rate, mean_overall_rate] + [None] * len(year_columns)
 
-    output_path = os.path.join(output_dir, SUMMARY_FILE_NAME)
-    os.makedirs(output_dir, exist_ok=True)
+    output_path = os.path.join(summary_dir, SUMMARY_FILE_NAME)
+    os.makedirs(summary_dir, exist_ok=True)
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         summary.to_excel(writer, sheet_name=SUMMARY_SHEET_NAME, index=False)
         sheet = writer.sheets[SUMMARY_SHEET_NAME]
@@ -511,14 +519,15 @@ def main():
     # 법정동 변경 이력(최신 -> 과거 역방향)은 전 지역 공통이므로 한 번만 읽는다.
     reverse_map = _load_bjd_reverse_map()
 
-    # 요약 통계는 데이터셋(출력 폴더)별로 따로 모아 각 출력 폴더에 저장한다.
-    summary_rows_by_dir = {output_dir: [] for _, output_dir in DATASETS}
+    # 요약 통계는 데이터셋(출력 폴더)별로 따로 모아 각 데이터셋의 요약 통계 저장 폴더에 저장한다.
+    summary_rows_by_dir = {output_dir: [] for _, output_dir, _ in DATASETS}
+    summary_dir_by_output = {output_dir: summary_dir for _, output_dir, summary_dir in DATASETS}
     for region, (xlsx_items, csv_list) in region_files.items():
         print(f"\n=== [{region}] xlsx {len(xlsx_items)}개, csv 연도: {[year for year, _ in csv_list]} ===")
         process_region_group(region, xlsx_items, csv_list, summary_rows_by_dir, reverse_map)
 
     for output_dir, summary_rows in summary_rows_by_dir.items():
-        _write_summary(summary_rows, output_dir)
+        _write_summary(summary_rows, summary_dir_by_output[output_dir])
 
 
 if __name__ == "__main__":
