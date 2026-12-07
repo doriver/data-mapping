@@ -18,7 +18,8 @@ INPUT_DIR = r"D:\dev\data\raw\traded_house_raw" # 이 디렉터리의 모든 xls
 BASIS_CSV = r"D:\dev\data\basis\building_ledger\총괄표제부_2026_09.csv"
 BASIS_CSV_ENCODING = "utf-8-sig"
 OUTPUT_DIR = r"D:\dev\data\processed\traded_house_processed\overall"
-SUMMARY_FILE_NAME = "총괄매핑_요약통계.xlsx"  # 파일별 매칭 통계를 모아 OUTPUT_DIR에 저장한다.
+SUMMARY_DIR = r"D:\dev\data\processed\traded_house_processed\통계"  # 요약 통계 xlsx 저장 폴더
+SUMMARY_FILE_NAME = "총괄매핑_단독다가구_요약통계.xlsx"  # 파일별 매칭 통계를 모아 SUMMARY_DIR에 저장한다.
 SUMMARY_SHEET_NAME = "요약통계"
 
 HEADER_ROW = 12  # 실거래가 엑셀의 실제 표 헤더 행(0-index)
@@ -232,8 +233,8 @@ def _write_summary(summary_rows: list):
     summary.loc[len(summary)] = ["합계", total_target, total_success, None]
     summary.loc[len(summary)] = ["성공률 평균", None, None, mean_rate]
 
-    output_path = os.path.join(OUTPUT_DIR, SUMMARY_FILE_NAME)
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(SUMMARY_DIR, SUMMARY_FILE_NAME)
+    os.makedirs(SUMMARY_DIR, exist_ok=True)
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         summary.to_excel(writer, sheet_name=SUMMARY_SHEET_NAME, index=False)
         sheet = writer.sheets[SUMMARY_SHEET_NAME]
