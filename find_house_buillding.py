@@ -37,7 +37,8 @@ AREA_TOLERANCE = 1.0  # 연면적 ±1㎡
 FLOAT_EPSILON = 1e-9  # 51.04 - 50.04 = 1.0000000000000002 같은 부동소수점 오차로 경계값이 빠지지 않도록 더하는 값
 TOLERANCE_SUFFIX = "(허용오차)"
 OUTPUT_DIR = r"D:\dev\data\processed\traded_house_processed\building"
-SUMMARY_FILE_NAME = "표제부매핑_단독다가구_요약통계.xlsx"  # 파일별 매칭 통계를 모아 OUTPUT_DIR에 저장한다.
+SUMMARY_DIR = r"D:\dev\data\processed\traded_house_processed\통계"  # 요약 통계 xlsx, 건물정보 xlsx 저장 폴더
+SUMMARY_FILE_NAME = "표제부매핑_단독다가구_요약통계.xlsx"  # 파일별 매칭 통계를 모아 SUMMARY_DIR에 저장한다.
 SUMMARY_SHEET_NAME = "요약통계"
 
 HEADER_ROW = 2  # find_house_multi_buillding.py가 저장한 xlsx의 실제 표 헤더 행(0-index)
@@ -462,8 +463,8 @@ def _write_building_info(buildings_by_pk: dict):
     building_count = len(result)
     print(f"매칭된 고유 건물(대장pk) 수: {building_count}")
 
-    output_path = os.path.join(OUTPUT_DIR, "단독다가구_건물정보.xlsx")
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(SUMMARY_DIR, "단독다가구_건물정보.xlsx")
+    os.makedirs(SUMMARY_DIR, exist_ok=True)
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         result.to_excel(writer, sheet_name=OUTPUT_SHEET_NAME, index=False, startrow=DATA_START_ROW)
         sheet = writer.sheets[OUTPUT_SHEET_NAME]
@@ -496,8 +497,8 @@ def _write_summary(summary_rows: list):
     summary.loc[len(summary)] = ["합계", total_count, total_beonji, total_building, total_closed, total_tolerance, None]
     summary.loc[len(summary)] = ["성공률 평균", None, None, None, None, None, mean_rate]
 
-    output_path = os.path.join(OUTPUT_DIR, SUMMARY_FILE_NAME)
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
+    output_path = os.path.join(SUMMARY_DIR, SUMMARY_FILE_NAME)
+    os.makedirs(SUMMARY_DIR, exist_ok=True)
     with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
         summary.to_excel(writer, sheet_name=SUMMARY_SHEET_NAME, index=False)
         sheet = writer.sheets[SUMMARY_SHEET_NAME]
