@@ -16,13 +16,26 @@ import pandas as pd
 if sys.stdout.encoding.lower() != "utf-8":
     sys.stdout.reconfigure(encoding="utf-8")
 
-# (입력 폴더, 출력 폴더) 목록. 토지/단독다가구/일반건물 실거래의 토지매핑 결과(land)에 좌표를 붙여 각자의 coordinate 폴더에 저장한다.
+# (입력 폴더, 출력 폴더, 통계 요약 저장 폴더) 목록. 토지/단독다가구/일반건물 실거래의 토지매핑 결과(land)에 좌표를 붙여 각자의 coordinate 폴더에 저장한다.
+# 통계 요약 xlsx는 데이터셋마다 따로 만들어 각자의 통계 요약 저장 폴더에 저장한다.
 # 세 데이터셋 모두 표 헤더 행(HEADER_ROW)과 '시군구'/'확정번지' 컬럼 형식이 같다.
 # 지역마다 SHP는 한 번만 읽고 세 데이터셋의 같은 지역 xlsx를 모두 처리한다. (SHP 읽기가 가장 오래 걸리므로)
 DATASETS = [
-    (r"D:\dev\data\processed\traded_land_processed\land", r"D:\dev\data\processed\traded_land_processed\coordinate"),
-    (r"D:\dev\data\processed\traded_house_processed\land", r"D:\dev\data\processed\traded_house_processed\coordinate"),
-    (r"D:\dev\data\processed\traded_general_building_processed\land", r"D:\dev\data\processed\traded_general_building_processed\coordinate"),
+    (
+        r"D:\dev\data\processed\traded_land_processed\land",
+        r"D:\dev\data\processed\traded_land_processed\coordinate",
+        r"D:\dev\data\processed\traded_land_processed\통계",
+    ),
+    (
+        r"D:\dev\data\processed\traded_house_processed\land",
+        r"D:\dev\data\processed\traded_house_processed\coordinate",
+        r"D:\dev\data\processed\traded_house_processed\통계",
+    ),
+    (
+        r"D:\dev\data\processed\traded_general_building_processed\land",
+        r"D:\dev\data\processed\traded_general_building_processed\coordinate",
+        r"D:\dev\data\processed\traded_general_building_processed\통계",
+    ),
 ]
 BASIS_DIR = r"D:\dev\data\basis\cadastral_map"
 # 지역 판별 목록. 지적도 SHP 파일명 접두어(첫 '_' 앞) 기준이다. (예: "충북_2606_지적도(2).shp" -> "충북")
@@ -78,7 +91,7 @@ def discover_region_files():
     반환: {지역명: ([(xlsx 경로, 출력 폴더), ...], [shp 경로, ...])}
     """
     xlsx_by_region = {}
-    for raw_dir, output_dir in DATASETS:
+    for raw_dir, output_dir, _ in DATASETS:
         for path in sorted(glob.glob(os.path.join(raw_dir, "*.xlsx"))):
             if os.path.basename(path).startswith("~$"):
                 continue
@@ -281,8 +294,8 @@ def main():
 
     # 원본 파일명별 핵심 통계(확정번지 있는 행 수, 좌표 매칭 성공 건수, 좌표 매칭 성공률)를
     # 개별 좌표 xlsx를 일일이 열어보지 않고 한눈에 비교할 수 있도록 별도 요약 xlsx로 모아둔다.
-    # 데이터셋(출력 폴더)별로 따로 모아 각 출력 폴더에 저장한다.
-    for _, output_dir in DATASETS:
+    # 데이터셋(출력 폴더)별로 따로 모아 각 데이터셋의 통계 요약 저장 폴더(summary_dir)에 저장한다.
+    for _, output_dir, summary_dir in DATASETS:
         dataset_summaries = [s for s in summaries if s["output_dir"] == output_dir]
         summary_rows = [
             {
@@ -307,8 +320,8 @@ def main():
                 "전체 대비 좌표 매칭 성공률": f"{avg_total_success_rate:.1%}",
             })
 
-            os.makedirs(output_dir, exist_ok=True)
-            summary_path = os.path.join(output_dir, "통계_요약_좌표추가.xlsx")
+            os.makedirs(summary_dir, exist_ok=True)
+            summary_path = os.path.join(summary_dir, "통계_요약_좌표추가.xlsx")
             pd.DataFrame(summary_rows).to_excel(summary_path, sheet_name="통계", index=False)
             print(f"통계 요약 저장: {summary_path}")
 
