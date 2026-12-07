@@ -104,7 +104,7 @@ def _load_deals(xlsx_path: str):
     return deals, total_count
 
 
-"""총괄표제부 CSV를 청크 단위로 읽어, '일반'만 남기고(신/구대장 구분은 거르지 않음) 시군구("시도 구 법정동") 별로 묶은 후보 딕셔너리를 만든다.
+"""총괄표제부 CSV를 청크 단위로 읽어, '일반' + '신대장'만 남기고 시군구("시도 구 법정동") 별로 묶은 후보 딕셔너리를 만든다.
 
     전국 xlsx를 모두 처리하므로 동 단위 필터링 없이 전체를 대상으로 한다.
 """
@@ -116,7 +116,7 @@ def _load_basis_candidates(basis_csv_path: str) -> dict:
     chunks = []
     reader = pd.read_csv(basis_csv_path, encoding=BASIS_CSV_ENCODING, dtype=str, chunksize=CSV_CHUNK_SIZE)
     for chunk in reader:
-        chunk = chunk[chunk["대장_구분_코드_명"] == "일반"]
+        chunk = chunk[(chunk["대장_구분_코드_명"] == "일반") & (chunk["신_구_대장_구분_코드_명"] == "신대장")]
         if chunk.empty:
             continue
 
